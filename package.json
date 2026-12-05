@@ -9,6 +9,7 @@
   "scripts": {
     "postinstall": "node scripts/prepare-web.mjs",
     "start": "node scripts/serve.mjs",
+    "test": "node --test test/*.test.mjs",
     "demo": "node scripts/local-demo.mjs",
     "demo:web": "node scripts/local-demo.mjs --serve",
     "demo:testnet": "node scripts/testnet-demo.mjs"

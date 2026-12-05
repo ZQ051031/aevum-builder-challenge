@@ -1,5 +1,6 @@
 import { BrowserProvider, JsonRpcProvider, JsonRpcSigner, formatUnits, getAddress, toQuantity } from "ethers";
 import { AEVUM, DECIMALS } from "./network.mjs";
+import { createInvoiceLink, invoiceFromLink } from "./links.mjs";
 import {
   Status, STATUS_LABEL, allowanceFor, approveInvoice, cancelInvoice, createInvoice, openContracts, payInvoice,
   revokeAllowance,
@@ -24,7 +25,9 @@ function announce(message, error = false) {
 
 function explain(error) {
   if (error.code === "ACTION_REJECTED" || error.code === 4001) return "You declined the wallet request.";
+  if (error.code === "TRANSACTION_REPLACED") return "The transaction was replaced or cancelled. Check its status before retrying.";
   if (error.code === "TIMEOUT") return "Confirmation timed out. Check the transaction hash before retrying.";
+  if (state.local && error.response?.statusCode === 409) return "The local demo restarted. Open the demo home page again.";
   const messages = {
     InvoiceNotOpen: "This invoice is no longer open. Look it up again to refresh its status.",
     InvalidPayee: "Choose a valid payee address other than the invoice contract.",
@@ -44,6 +47,12 @@ async function act(operation) {
   try {
     await operation();
   } catch (error) {
+    if (state.local && error.response?.statusCode === 409) {
+      state.context = null;
+      state.invoice = null;
+      state.id = null;
+      state.allowance = null;
+    }
     announce(explain(error), true);
   } finally {
     state.busy = false;
@@ -70,28 +79,33 @@ function render() {
   const { account, context, invoice, id, allowance, busy } = state;
   const open = invoice?.status === Status.Open;
   const connected = Boolean(account);
-  const showInvoice = Boolean(invoice);
+  const showInvoice = Boolean(invoice) && invoiceMatchesLookup();
   $("account").hidden = !connected || Boolean(state.local);
   $("account").textContent = account ? short(account) : "";
   $("account").title = account ?? "";
   $("connect").textContent = connected ? "Reconnect wallet" : "Connect wallet";
   $("invoice").hidden = !showInvoice;
   $("invoice-empty").hidden = showInvoice;
+  $("invoice-empty").textContent = invoice && !showInvoice
+    ? "Look up the new invoice ID to review its terms."
+    : "Look up an invoice or open a payment link to see its details.";
   $("create").disabled = busy || !context || !connected;
   $("lookup").disabled = busy || !context;
+  $("invoice-id").readOnly = busy || !context;
   $("connect").disabled = busy;
-  $("role-merchant").disabled = busy;
-  $("role-payer").disabled = busy;
+  $("role-merchant").disabled = busy || !context;
+  $("role-payer").disabled = busy || !context;
   $("role-merchant").setAttribute("aria-pressed", Boolean(connected && account === state.local?.actors.merchant));
   $("role-payer").setAttribute("aria-pressed", Boolean(connected && account === state.local?.actors.payer));
   $("deployment-form").querySelector("button").disabled = busy;
-  const mayPay = open && connected && allowance !== null;
-  $("approve").hidden = !mayPay || allowance === invoice?.amount;
+  const mayPay = showInvoice && open && connected && allowance !== null;
+  $("approve").hidden = !mayPay || allowance !== 0n;
   $("pay").hidden = !mayPay || allowance !== invoice?.amount;
   $("cancel").hidden = !open || account !== invoice.merchant;
   for (const name of ["approve", "pay", "share", "cancel", "revoke"]) $(name).disabled = busy;
   $("allowance-panel").hidden = !connected || allowance === null || allowance === 0n;
   $("allowance").textContent = allowance === null ? "" : `Active allowance · ${formatUnits(allowance, DECIMALS)} tUSD8`;
+  $("allowance-note").hidden = !mayPay || allowance === 0n || allowance === invoice?.amount;
   if (!showInvoice) return;
 
   $("invoice-number").textContent = `Invoice #${id}`;
@@ -143,17 +157,23 @@ function parseId(value) {
   return BigInt(value);
 }
 
-async function loadDeployment(address, invoiceId) {
-  state.context = await openContracts(provider, state.network, address);
+function invoiceMatchesLookup() {
+  return Boolean(state.invoice) && $("invoice-id").value.trim() === String(state.id);
+}
+
+async function loadDeployment(address) {
+  state.context = null;
   state.invoice = null;
   state.id = null;
+  state.allowance = null;
   $("invoice-id").value = "";
   $("transactions").replaceChildren();
   $("activity").hidden = true;
+  explorerLink($("contract-link"), "address", null, "Awaiting address");
+  state.context = await openContracts(provider, state.network, address);
   $("deployment").value = state.context.pay.target;
   explorerLink($("contract-link"), "address", state.context.pay.target, short(state.context.pay.target));
-  if (invoiceId) await refreshInvoice(parseId(invoiceId));
-  else await refreshAllowance();
+  await refreshAllowance();
 }
 
 async function selectAccount(address) {
@@ -222,6 +242,7 @@ async function getSigner() {
 }
 
 async function changeInvoice(operation, success) {
+  if (!invoiceMatchesLookup()) throw new Error("Look up the invoice ID before continuing.");
   const id = state.id;
   const signer = await getSigner();
   try {
@@ -254,6 +275,10 @@ onSubmit("lookup-form", async () => {
   await refreshInvoice(parseId($("invoice-id").value.trim()));
   announce(`Invoice #${state.id} is ${STATUS_LABEL[Number(state.invoice.status)].toLowerCase()}.`);
 });
+$("invoice-id").addEventListener("input", () => {
+  if (!invoiceMatchesLookup()) announce("");
+  render();
+});
 onSubmit("create-form", async () => {
   const invoice = {
     payee: $("payee").value.trim(), amount: $("amount").value.trim(), memo: $("memo").value,
@@ -267,7 +292,7 @@ onClick("connect", connectWallet);
 for (const role of ["merchant", "payer"]) {
   onClick(`role-${role}`, async () => {
     await selectAccount(state.local.actors[role]);
-    if (state.id) await refreshInvoice(state.id);
+    if (invoiceMatchesLookup()) await refreshInvoice(state.id);
     announce(`Using the local demo ${role}.`);
   });
 }
@@ -280,14 +305,13 @@ onClick("revoke", async () => {
   announce("Token allowance revoked.");
 });
 onClick("share", async () => {
-  const shared = new URL(location.href);
-  shared.search = new URLSearchParams({ contract: state.context.pay.target, invoice: String(state.id) });
-  shared.hash = "";
+  if (!invoiceMatchesLookup()) throw new Error("Look up the invoice ID before continuing.");
+  const shared = createInvoiceLink(url, state.context.pay.target, state.id, state.local);
   if (!navigator.clipboard) {
-    window.prompt("Copy the payment link", shared.href);
+    window.prompt("Copy the payment link", shared);
     return;
   }
-  await navigator.clipboard.writeText(shared.href);
+  await navigator.clipboard.writeText(shared);
   announce("Payment link copied.");
 });
 
@@ -306,24 +330,23 @@ await act(async () => {
     $("deployment-form").hidden = false;
   }
 
-  provider = new JsonRpcProvider(state.local ? new URL("./local-rpc", url).href : AEVUM.rpcUrl, undefined, rpcOptions);
+  const localRpc = new URL("./local-rpc", url);
+  if (state.local) localRpc.searchParams.set("demo", state.local.instanceId);
+  provider = new JsonRpcProvider(state.local ? localRpc.href : AEVUM.rpcUrl, undefined, rpcOptions);
   $("network").textContent = state.local ? "Local Anvil · Simulation" : "QDay Aevum · Testnet";
   $("chain-id").textContent = state.network.chainId;
   explorerLink($("token-link"), "token", state.network.token, short(state.network.token));
   $("token-link").title = `tUSD8 · ${state.network.token}`;
   $("token-link").textContent = `tUSD8 · ${short(state.network.token)}`;
 
-  const address = state.local?.deployment || url.searchParams.get("contract");
-  const invoiceId = url.searchParams.get("invoice");
   if (state.local) {
     await selectAccount(state.local.actors.merchant);
-    if (url.searchParams.has("contract") && url.searchParams.get("contract").toLowerCase() !== address.toLowerCase()) {
-      await loadDeployment(address);
-      throw new Error("The shared link points to a different local deployment.");
-    }
+    await loadDeployment(state.local.deployment);
   }
-  if (address) {
-    $("deployment").value = address;
-    await loadDeployment(address, invoiceId);
+  const { contract, invoice } = invoiceFromLink(url, state.local);
+  if (contract && !state.local) {
+    $("deployment").value = contract;
+    await loadDeployment(contract);
   }
+  if (invoice) await refreshInvoice(parseId(invoice));
 });

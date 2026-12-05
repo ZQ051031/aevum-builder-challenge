@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { ContractFactory, JsonRpcProvider, JsonRpcSigner, toQuantity } from "ethers";
@@ -68,7 +69,7 @@ try {
   await runDemo(context, merchant, payer);
   if (process.argv.includes("--serve")) {
     server = await serve({
-      config: { network, deployment: pay.target, actors },
+      config: { network, deployment: pay.target, actors, instanceId: randomUUID() },
       rpcUrl,
     });
   } else {

@@ -76,7 +76,8 @@ export async function confirmed(send, label, notify = () => {}) {
     return receipt;
   } catch (error) {
     // A wallet can replace a transaction when the user speeds it up.
-    if (error.code === "TRANSACTION_REPLACED" && !error.cancelled && error.receipt?.status === 1) {
+    if (error.code === "TRANSACTION_REPLACED" && error.reason === "repriced" &&
+      !error.cancelled && error.receipt?.status === 1) {
       notify(`${label} (replacement)`, error.receipt.hash);
       return error.receipt;
     }
@@ -110,11 +111,22 @@ export async function allowanceFor(context, address) {
 
 export async function approveInvoice(context, signer, id, notify) {
   const invoice = await readOpen(context, id);
-  return confirmed(context.token.connect(signer).approve(context.pay.target, invoice.amount), "Approve", notify);
+  const payer = await signer.getAddress();
+  const allowance = await allowanceFor(context, payer);
+  if (allowance === invoice.amount) return;
+  if (allowance !== 0n) throw new Error("Revoke the existing allowance before approving this invoice.");
+  const receipt = await confirmed(context.token.connect(signer).approve(context.pay.target, invoice.amount), "Approve", notify);
+  if (await allowanceFor(context, payer) !== invoice.amount) {
+    throw new Error("The exact allowance is no longer available. Check the current allowance before paying.");
+  }
+  return receipt;
 }
 
 export async function payInvoice(context, signer, id, notify) {
   const invoice = await readOpen(context, id);
+  if (await allowanceFor(context, await signer.getAddress()) !== invoice.amount) {
+    throw new Error("This invoice requires an exact allowance. Check the current allowance before paying.");
+  }
   return confirmed(context.pay.connect(signer).payInvoice(id, invoice.amount), "Pay", notify);
 }
 

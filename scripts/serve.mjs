@@ -9,13 +9,16 @@ const LOCAL_METHODS = new Set([
   "eth_estimateGas", "eth_gasPrice", "eth_maxPriorityFeePerGas", "eth_feeHistory", "eth_sendTransaction",
 ]);
 
-export async function serve({ config, rpcUrl } = {}) {
-  const host = process.env.WEB_HOST || "127.0.0.1";
-  const port = Number(process.env.WEB_PORT || "8080");
+export async function serve({
+  config, rpcUrl, host = process.env.WEB_HOST || "127.0.0.1", port = Number(process.env.WEB_PORT || "8080"),
+} = {}) {
   const server = createServer(async (req, res) => {
-    const path = new URL(req.url, "http://localhost").pathname;
+    const { pathname: path, searchParams } = new URL(req.url, "http://localhost");
     res.setHeader("X-Content-Type-Options", "nosniff");
     if (config && path === "/local-rpc" && req.method === "POST") {
+      if (searchParams.get("demo") !== config.instanceId) {
+        return reply(res, 409, "This local demo has restarted. Open the demo home page again.");
+      }
       return proxyLocal(req, res, rpcUrl, config.actors);
     }
     if (!["GET", "HEAD"].includes(req.method)) return reply(res, 405, "Method not allowed");

@@ -12,6 +12,8 @@ docker compose up --build
 
 Open `http://localhost:8080`. The container starts a local Anvil chain, deploys a six-decimal mock tUSD8 token and Aevum Pay, and prints the result of the scripted checkout. The web port binds to loopback on the host. Stop the container to discard the local chain.
 
+See [DEMO.md](DEMO.md) for the exact walkthrough and expected browser and terminal outputs.
+
 If Docker Hub returns HTTP 429 for the official Node image, try `NODE_IMAGE=mirror.gcr.io/library/node:22-bookworm-slim docker compose up --build`.
 
 Without Docker, use Node.js 22 or newer and Foundry (tested with 1.5.1):
@@ -114,24 +116,29 @@ forge build
 forge test
 forge fmt --check
 node scripts/update-runtime.mjs --check
+npm test
 npm run demo
 ```
 
-Foundry covers creation and events, exact settlement, over/underpayment, expiry, a repeated payment, merchant-only cancellation, insufficient allowance and retry, the cap, input validation, and rollback on inexact forwarding. The Anvil CLI checks the invoice terms and paid state, exact payee and payer balance changes, unchanged contract balance, and consumed allowance. To rebuild the release's runtime fingerprint after a Solidity or build-settings change, run `forge build` followed by `node scripts/update-runtime.mjs` and deploy the corresponding release.
+Foundry covers creation, exact settlement, overpayment and underpayment, expiry, repeated payment, merchant-only cancellation and rollback. The JS suite covers link scoping, stale local HTTP sessions, amount parsing, allowance preflight and receipt handling. The Anvil CLI checks paid state, payer and payee balance changes, the invoice contract balance and allowance consumption. After a Solidity or build-settings change, regenerate the runtime fingerprint with `forge build` followed by `node scripts/update-runtime.mjs` and deploy the corresponding release.
 
-| Check | Local result |
-| --- | --- |
-| `forge build` | 15 files compiled successfully with solc 0.8.28. |
-| `forge test` | 15 passed, 0 failed, 0 skipped. |
-| `npm run demo` | 1 create–approve–pay flow passed on Anvil (1.25 mock tUSD8). |
-| `WEB_HOST=127.0.0.1 WEB_PORT=8082 npm run demo:web` | 9 Chrome checks passed, 0 failed, including a shared invoice, settlement, cross-tab cancellation and allowance revocation, plus a mobile lookup. |
-| `docker compose build` and `docker compose run --rm aevum-pay node scripts/local-demo.mjs` | Image built and 1 create–approve–pay flow passed inside the container. |
-| `NODE_IMAGE=mirror.gcr.io/library/node:22-bookworm-slim docker compose up --build --detach` | Final image built, served the checkout, reported chain 31337, and passed the startup payment. Docker Hub returned HTTP 429 during the final rebuild. |
-
-## Limitations and submission
+## Limitations
 
 - Invoice memos, addresses, and transfers are public. The app has no accounts database or on-chain search index. Share an invoice link or look up the ID against the deployment.
-- tUSD8 allowance is per payer and contract. If approval succeeds and payment fails, expires or is cancelled, revoke the remaining allowance in the UI. Cancelling the invoice prevents settlement immediately but cannot change another user's token allowance.
+- tUSD8 allowance is per payer and contract. It can be reused on an open invoice of the same amount. The UI requires revocation before granting an approval for a different amount. If payment fails, expires or is cancelled, use **Revoke allowance**. Merchant cancellation changes the invoice status only.
 - The contract expects an exact-transfer ERC-20. Native asset transfers, refunds, partial payments, recurring charges and delegated signing are outside this flow. The cap applies to individual invoices, and the contract has no recovery path for unsolicited direct token transfers.
-- The public repository, packaged local prototype, and documentation are the submission materials. Supply Aevum integration evidence after deployment by adding the verified contract link and the create, approve and pay explorer links. Capture the merchant-to-payer sequence and cancelled or expired example for the short demo. Top five teams are invited to a 3–5 minute Demo Day presentation.
-- The build window is 16 November through 11 December 2026. Submission closes 11 December at 16:00 HKT (08:00 UTC). Judging runs 12–14 December, and Demo Day is 15 December. [DoraHacks challenge details](https://dorahacks.io/hackathon/qday/detail)
+- Local invoice links belong to the current Anvil run and expire when it restarts.
+
+## DoraHacks submission
+
+**Suggested project summary.** Aevum Pay gives small merchants a shareable tUSD8 invoice with a fixed payee, amount and expiry. A payer can verify the terms, approve exactly what is due and confirm atomic settlement on-chain. Merchants can cancel unpaid invoices, and payers can revoke unused allowances.
+
+| Requirement | Material |
+| --- | --- |
+| Public source | [Aevum Pay on GitHub](https://github.com/ZQ051031/aevum-builder-challenge) |
+| Functional demo or prototype | [Docker prototype and walkthrough](DEMO.md). `docker compose up --build` runs the checkout on local Anvil with mock tUSD8. |
+| Problem, architecture, workflows and technologies | This README and the [payment sequence](#how-payment-works). |
+| Aevum integration and verified source | **Pending.** The integration uses a Solidity invoice contract and official tUSD8 on chain 44005. Deploy and verify the contract, then add the verified contract URL and the deployment, create, approve and pay transaction links from the Aevum explorer. |
+| Short demo | **Pending.** Record the merchant-to-payer flow on Aevum with the verified contract and transaction links. The top five projects are invited to a 3–5 minute Demo Day presentation. |
+
+Submit by **11 December 2026 at 16:00 CST/HKT (08:00 UTC)**. Judging runs 12–14 December, and Demo Day is 15 December. [DoraHacks challenge details](https://dorahacks.io/hackathon/qday/detail)
